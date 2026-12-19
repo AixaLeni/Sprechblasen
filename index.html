@@ -79,8 +79,8 @@ button,select,input,textarea{font:inherit;color:inherit}
   <label class="btn" for="file">Foto laden</label>
   <input type="file" id="file" accept="image/*" hidden>
   <span class="sp"></span>
+  <button type="button" class="btn icon" id="cropBtn" aria-label="Zuschneiden" title="Zuschneiden">✂</button>
   <button type="button" class="btn icon" id="fullscreen" aria-label="Vollbild" title="Vollbild">⛶</button>
-  <select id="fmt" aria-label="Dateiformat"><option value="jpg">JPG</option><option value="png">PNG</option></select>
   <button type="button" class="btn primary" id="save">Speichern</button>
 </div>
 <div class="rowb">
@@ -100,6 +100,31 @@ button,select,input,textarea{font:inherit;color:inherit}
 <p class="hint" id="hint">Beispielbild. Tippe oben auf „Foto laden“, um dein eigenes Bild zu beschriften.</p>
 <div id="wrap"><canvas id="cv" width="600" height="400" aria-label="Bild mit Sprechblasen"></canvas></div>
 </main>
+
+<section class="cropbar" id="cropbar" hidden aria-label="Zuschneiden">
+<style>
+.cropbar{flex:none;display:flex;flex-direction:column;gap:8px;padding:10px 12px 14px;background:var(--surface);border-top:1px solid var(--line)}
+.cropbar p{margin:0;color:var(--muted);font-size:14px}
+.ratios{display:flex;flex-wrap:wrap;gap:6px}
+.ratios button{flex:1;min-width:54px;min-height:38px;border:1px solid var(--line);border-radius:10px;background:var(--surface);font-weight:600;cursor:pointer}
+.ratios button[aria-pressed="true"]{background:var(--ink);color:var(--surface);border-color:var(--ink)}
+.cropbar .acts2{display:flex;gap:8px}
+.cropbar .acts2 .btn{flex:1}
+</style>
+  <p>Ziehe die Ecken oder den Rahmen. Blasen bleiben am Bild.</p>
+  <div class="ratios" role="group" aria-label="Seitenverhältnis">
+    <button type="button" data-r="free" aria-pressed="true">Frei</button>
+    <button type="button" data-r="1" aria-pressed="false">1:1</button>
+    <button type="button" data-r="1.3333333" aria-pressed="false">4:3</button>
+    <button type="button" data-r="0.75" aria-pressed="false">3:4</button>
+    <button type="button" data-r="1.7777778" aria-pressed="false">16:9</button>
+    <button type="button" data-r="0.5625" aria-pressed="false">9:16</button>
+  </div>
+  <div class="acts2">
+    <button type="button" class="btn" id="cropCancel">Abbrechen</button>
+    <button type="button" class="btn primary" id="cropOk">Zuschneiden</button>
+  </div>
+</section>
 
 <section class="panel" id="panel" aria-label="Eigenschaften der Blase">
 <style>
@@ -185,12 +210,14 @@ textarea{width:100%;box-sizing:border-box;min-height:64px;padding:8px 10px;borde
 .namefield{display:flex;align-items:center;gap:6px}
 .namefield input{flex:1;min-width:0;box-sizing:border-box;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
 .namefield span{color:var(--muted);font-weight:600}
+.namefield select{flex:1;min-width:0;min-height:44px;padding:0 8px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
 .card .acts2{display:flex;gap:8px}
 .card .acts2 .btn{flex:1}
 </style>
   <div class="card">
     <p id="nameTitle"><b>Dateiname</b></p>
     <label class="namefield"><input id="fname" type="text" maxlength="80" autocomplete="off" spellcheck="false" aria-label="Dateiname"><span id="fext">.jpg</span></label>
+    <div class="namefield"><span>Format</span><select id="fmt" aria-label="Dateiformat"><option value="jpg">JPG</option><option value="png">PNG</option></select></div>
     <div class="acts2">
       <button type="button" class="btn" id="nameCancel">Abbrechen</button>
       <button type="button" class="btn primary" id="nameOk">Speichern</button>
@@ -232,6 +259,7 @@ if (document.fonts && document.fonts.load){
 
 let W = 1200, H = 800, srcImg = null, prev = null, isSample = true, objUrl = null;
 let bubbles = [], sel = -1, history = [], pending = null, drag = null, raf = 0;
+let imgs = [], imgIdx = 0, crop = null, cdrag = null;
 
 /* ---------- Beispielbild ---------- */
 function makeSample(){
@@ -395,7 +423,37 @@ function draw(){
   ctx.setTransform(s,0,0,s,0,0);
   ctx.drawImage(prev,0,0,W,H);
   bubbles.forEach(b => drawBubble(ctx,b));
-  if (sel >= 0 && bubbles[sel]) drawHandles(ctx, bubbles[sel]);
+  if (crop) drawCrop(ctx);
+  else if (sel >= 0 && bubbles[sel]) drawHandles(ctx, bubbles[sel]);
+}
+function cropHandles(){
+  const c = crop, pts = [], xs = [c.x, c.x+c.w/2, c.x+c.w], ys = [c.y, c.y+c.h/2, c.y+c.h];
+  for (let iy = 0; iy < 3; iy++) for (let ix = 0; ix < 3; ix++){
+    if (ix === 1 && iy === 1) continue;
+    if (c.ratio && (ix === 1 || iy === 1)) continue;
+    pts.push({x:xs[ix], y:ys[iy], hx:ix-1, hy:iy-1});
+  }
+  return pts;
+}
+function drawCrop(ctx){
+  const hu = W/Math.max(1,cv.clientWidth), c = crop;
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,.55)';
+  ctx.fillRect(0,0,W,c.y); ctx.fillRect(0,c.y+c.h,W,H-c.y-c.h);
+  ctx.fillRect(0,c.y,c.x,c.h); ctx.fillRect(c.x+c.w,c.y,W-c.x-c.w,c.h);
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2*hu; ctx.strokeRect(c.x,c.y,c.w,c.h);
+  ctx.lineWidth = hu; ctx.strokeStyle = 'rgba(255,255,255,.45)';
+  ctx.beginPath();
+  for (let i = 1; i < 3; i++){
+    ctx.moveTo(c.x+c.w*i/3,c.y); ctx.lineTo(c.x+c.w*i/3,c.y+c.h);
+    ctx.moveTo(c.x,c.y+c.h*i/3); ctx.lineTo(c.x+c.w,c.y+c.h*i/3);
+  }
+  ctx.stroke();
+  cropHandles().forEach(h => {
+    ctx.beginPath(); ctx.arc(h.x,h.y,10*hu,0,Math.PI*2);
+    ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = 2.5*hu; ctx.strokeStyle = '#1f6feb'; ctx.stroke();
+  });
+  ctx.restore();
 }
 function render(){ if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); }); }
 
@@ -410,6 +468,7 @@ function layout(){
 new ResizeObserver(layout).observe(wrap);
 
 function setImage(im, w, h, sampleFlag){
+  if (crop) setCropUi(false);
   if (sampleFlag){ /* Start */ }
   else if (isSample){ bubbles = []; sel = -1; }
   else {
@@ -417,17 +476,23 @@ function setImage(im, w, h, sampleFlag){
     bubbles.forEach(b => { b.cx *= rx; b.tx *= rx; b.cy *= ry; b.ty *= ry; b.w *= rx; b.h *= ry; });
   }
   isSample = !!sampleFlag;
-  W = w; H = h; srcImg = im;
-  const m = Math.min(1, 1800/Math.max(w,h));
-  prev = document.createElement('canvas'); prev.width = Math.max(1,Math.round(w*m)); prev.height = Math.max(1,Math.round(h*m));
-  prev.getContext('2d').drawImage(im,0,0,prev.width,prev.height);
+  imgs = [{img:im, w, h}];
+  useImage(0);
   history = []; pending = null; updateUndo();
   $('hint').hidden = !isSample;
-  layout(); syncPanel();
+  syncPanel();
+}
+function useImage(i){
+  const s = imgs[i];
+  imgIdx = i; W = s.w; H = s.h; srcImg = s.img;
+  const m = Math.min(1, 1800/Math.max(W,H));
+  prev = document.createElement('canvas'); prev.width = Math.max(1,Math.round(W*m)); prev.height = Math.max(1,Math.round(H*m));
+  prev.getContext('2d').drawImage(srcImg,0,0,prev.width,prev.height);
+  layout();
 }
 
 /* ---------- Verlauf (Rückgängig) ---------- */
-const cur = () => JSON.stringify(bubbles);
+const cur = () => JSON.stringify({b:bubbles, i:imgIdx});
 function updateUndo(){ $('undo').disabled = !history.length; }
 function commit(){
   if (pending === null) return;
@@ -441,7 +506,9 @@ $('undo').addEventListener('click', () => {
   const s = history.pop();
   updateUndo();
   if (!s) return;
-  bubbles = JSON.parse(s);
+  const st = JSON.parse(s);
+  bubbles = st.b;
+  if (st.i !== imgIdx) useImage(st.i);
   if (sel >= bubbles.length) sel = -1;
   syncPanel(); render();
 });
@@ -471,6 +538,7 @@ function hit(x,y){
 
 cv.addEventListener('pointerdown', e => {
   if (!e.isPrimary) return;
+  if (crop){ cropDown(e); return; }
   const p = toImg(e), h = hit(p.x,p.y);
   if (!h){ if (sel !== -1){ sel = -1; syncPanel(); render(); } return; }
   pending = cur();
@@ -480,6 +548,7 @@ cv.addEventListener('pointerdown', e => {
   syncPanel(); render(); e.preventDefault();
 });
 cv.addEventListener('pointermove', e => {
+  if (crop){ cropMove(e); return; }
   if (!drag || e.pointerId !== drag.pid) return;
   const p = toImg(e), b = bubbles[drag.i], o = drag.o;
   if (!b) return;
@@ -497,9 +566,86 @@ cv.addEventListener('pointermove', e => {
   }
   render();
 });
-const endDrag = e => { if (drag && e.pointerId === drag.pid){ drag = null; pending = null; } };
+const endDrag = e => {
+  if (cdrag && e.pointerId === cdrag.pid) cdrag = null;
+  if (drag && e.pointerId === drag.pid){ drag = null; pending = null; }
+};
 cv.addEventListener('pointerup', endDrag);
 cv.addEventListener('pointercancel', endDrag);
+
+/* ---------- Zuschneiden ---------- */
+function setCropUi(on){
+  if (!on){ crop = null; cdrag = null; }
+  $('cropbar').hidden = !on; $('panel').hidden = on;
+  document.querySelector('.bar').inert = on;
+  document.querySelectorAll('#cropbar [data-r]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.r === 'free')));
+  render();
+}
+function enterCrop(){
+  if (crop) return;
+  sel = -1; syncPanel();
+  crop = {x:W*.05, y:H*.05, w:W*.9, h:H*.9, ratio:null};
+  setCropUi(true);
+}
+function cropDown(e){
+  const p = toImg(e), hu = W/Math.max(1,cv.clientWidth), R = 26*hu, c = crop;
+  const h = cropHandles().find(h => Math.hypot(p.x-h.x, p.y-h.y) <= R);
+  if (h) cdrag = {mode:'handle', hx:h.hx, hy:h.hy, pid:e.pointerId, o:{...c}};
+  else if (p.x >= c.x && p.x <= c.x+c.w && p.y >= c.y && p.y <= c.y+c.h) cdrag = {mode:'move', pid:e.pointerId, sx:p.x, sy:p.y, o:{...c}};
+  else return;
+  cv.setPointerCapture(e.pointerId); e.preventDefault();
+}
+function cropMove(e){
+  if (!cdrag || e.pointerId !== cdrag.pid) return;
+  const p = toImg(e), o = cdrag.o, c = crop, min = Math.max(20, Math.min(W,H)*.05);
+  if (cdrag.mode === 'move'){
+    c.x = clamp(o.x + p.x - cdrag.sx, 0, W-o.w); c.y = clamp(o.y + p.y - cdrag.sy, 0, H-o.h);
+  } else if (c.ratio){
+    const {hx,hy} = cdrag, r = c.ratio, ax = hx > 0 ? o.x : o.x+o.w, ay = hy > 0 ? o.y : o.y+o.h;
+    const maxW = Math.min(hx > 0 ? W-ax : ax, (hy > 0 ? H-ay : ay)*r);
+    const w = clamp(Math.max(Math.abs(p.x-ax), Math.abs(p.y-ay)*r), Math.min(min*Math.max(1,r), maxW), maxW), h = w/r;
+    c.w = w; c.h = h; c.x = hx > 0 ? ax : ax-w; c.y = hy > 0 ? ay : ay-h;
+  } else {
+    let x1 = o.x, x2 = o.x+o.w, y1 = o.y, y2 = o.y+o.h;
+    if (cdrag.hx < 0) x1 = clamp(p.x, 0, x2-min);
+    if (cdrag.hx > 0) x2 = clamp(p.x, x1+min, W);
+    if (cdrag.hy < 0) y1 = clamp(p.y, 0, y2-min);
+    if (cdrag.hy > 0) y2 = clamp(p.y, y1+min, H);
+    c.x = x1; c.y = y1; c.w = x2-x1; c.h = y2-y1;
+  }
+  render();
+}
+function setRatio(r){
+  const c = crop;
+  c.ratio = r;
+  if (r){
+    const w = Math.min(W, H*r)*.92, h = w/r;
+    const cx = clamp(c.x+c.w/2, w/2, W-w/2), cy = clamp(c.y+c.h/2, h/2, H-h/2);
+    c.w = w; c.h = h; c.x = cx-w/2; c.y = cy-h/2;
+  }
+  document.querySelectorAll('#cropbar [data-r]').forEach(b => b.setAttribute('aria-pressed', String(r ? Math.abs(parseFloat(b.dataset.r)-r) < 1e-4 : b.dataset.r === 'free')));
+  render();
+}
+function applyCrop(){
+  const c = crop, x = Math.round(c.x), y = Math.round(c.y), w = Math.round(c.w), h = Math.round(c.h);
+  if (w < 8 || h < 8 || (x === 0 && y === 0 && w === W && h === H)){ setCropUi(false); return; }
+  pending = cur(); commit();
+  const n = document.createElement('canvas'); n.width = w; n.height = h;
+  n.getContext('2d').drawImage(srcImg, x, y, w, h, 0, 0, w, h);
+  const k = W/w;
+  bubbles.forEach(b => { b.cx -= x; b.tx -= x; b.cy -= y; b.ty -= y; b.fs *= k; b.sw *= k; });
+  imgs = imgs.slice(0, imgIdx+1); imgs.push({img:n, w, h});
+  setCropUi(false);
+  useImage(imgs.length-1);
+  syncPanel();
+}
+$('cropBtn').addEventListener('click', enterCrop);
+$('cropCancel').addEventListener('click', () => setCropUi(false));
+$('cropOk').addEventListener('click', applyCrop);
+document.querySelectorAll('#cropbar [data-r]').forEach(b => b.addEventListener('click', () => {
+  if (crop) setRatio(b.dataset.r === 'free' ? null : parseFloat(b.dataset.r));
+}));
+$('fmt').addEventListener('change', () => { $('fext').textContent = '.' + ($('fmt').value === 'jpg' ? 'jpg' : 'png'); });
 
 /* ---------- Werkzeugfeld ---------- */
 const fmt = (v,d) => v.toLocaleString('de-DE',{minimumFractionDigits:d, maximumFractionDigits:d}) + ' %';
